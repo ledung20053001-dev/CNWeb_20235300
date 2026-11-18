@@ -1,0 +1,206 @@
+<!doctype html>
+<html lang="vi">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta name="description" content="Ứng dụng React quản lý người dùng với đầy đủ chức năng tìm kiếm, thêm, sửa và xóa.">
+  <title>Quản lý người dùng</title>
+  <script src="https://unpkg.com/react@18/umd/react.development.js"></script>
+  <script src="https://unpkg.com/react-dom@18/umd/react-dom.development.js"></script>
+  <script src="https://unpkg.com/@babel/standalone/babel.min.js"></script>
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <div id="root"></div>
+  <script type="text/babel">
+    const EMPTY_USER = {
+      name: "", username: "", email: "",
+      address: { street: "", suite: "", city: "" },
+      phone: "", website: ""
+    };
+
+    function App() {
+      const [kw, setKeyword] = React.useState("");
+      const [newUser, setNewUser] = React.useState(null);
+      const [isAdding, setIsAdding] = React.useState(false);
+      const [total, setTotal] = React.useState(0);
+      const [notice, setNotice] = React.useState("");
+
+      React.useEffect(() => {
+        if (!notice) return;
+        const timer = setTimeout(() => setNotice(""), 2600);
+        return () => clearTimeout(timer);
+      }, [notice]);
+
+      return (
+        <main className="app">
+          <header className="app-header">
+            <div>
+              <p className="eyebrow">React CRUD Dashboard</p>
+              <h1>Quản lý người dùng</h1>
+              <p className="subtitle">Tìm kiếm, thêm, chỉnh sửa và xóa thông tin người dùng trong một giao diện duy nhất.</p>
+            </div>
+            <div className="summary" aria-live="polite"><strong>{total}</strong><span>người dùng hiển thị</span></div>
+          </header>
+
+          <section className="panel" aria-label="Danh sách người dùng">
+            <div className="toolbar">
+              <SearchForm value={kw} onChangeValue={setKeyword} />
+              <button className="btn btn-primary" type="button" onClick={() => setIsAdding(true)}>＋ Thêm người dùng</button>
+            </div>
+            <ResultTable
+              keyword={kw}
+              user={newUser}
+              onAdded={() => setNewUser(null)}
+              onCountChange={setTotal}
+              onNotice={setNotice}
+            />
+          </section>
+
+          <AddUser open={isAdding} onClose={() => setIsAdding(false)} onAdd={setNewUser} />
+          {notice && <div className="toast" role="status">{notice}</div>}
+        </main>
+      );
+    }
+
+    function SearchForm({ value, onChangeValue }) {
+      return (
+        <label className="search">
+          <span style={{position:"absolute", width:1, height:1, overflow:"hidden", clip:"rect(0 0 0 0)"}}>Tìm kiếm người dùng</span>
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m20 20-4-4"/></svg>
+          <input type="search" value={value} placeholder="Tìm theo tên hoặc username..." onChange={(e) => onChangeValue(e.target.value)} />
+        </label>
+      );
+    }
+
+    function UserFields({ data, onChange, errors = {} }) {
+      const fields = [
+        ["name", "Họ và tên", true], ["username", "Username", true],
+        ["email", "Email", false, "email"], ["phone", "Số điện thoại"],
+        ["street", "Đường"], ["suite", "Căn hộ / phòng"],
+        ["city", "Thành phố"], ["website", "Website"]
+      ];
+      return <div className="form-grid">{fields.map(([id, label, required, type]) => (
+        <div className="field" key={id}>
+          <label htmlFor={id}>{label}{required && <span className="required"> *</span>}</label>
+          <input id={id} type={type || "text"} value={["street","suite","city"].includes(id) ? data.address[id] : data[id]} onChange={onChange} aria-invalid={Boolean(errors[id])} />
+          {errors[id] && <p className="field-error" role="alert">{errors[id]}</p>}
+        </div>
+      ))}</div>;
+    }
+
+    function AddUser({ open, onClose, onAdd }) {
+      const [user, setUser] = React.useState(EMPTY_USER);
+      const [errors, setErrors] = React.useState({});
+
+      React.useEffect(() => {
+        if (!open) return;
+        const closeOnEscape = (e) => e.key === "Escape" && onClose();
+        document.addEventListener("keydown", closeOnEscape);
+        return () => document.removeEventListener("keydown", closeOnEscape);
+      }, [open, onClose]);
+
+      const handleChange = (e) => {
+        const { id, value } = e.target;
+        if (["street", "suite", "city"].includes(id)) {
+          setUser((prev) => ({ ...prev, address: { ...prev.address, [id]: value } }));
+        } else {
+          setUser((prev) => ({ ...prev, [id]: value }));
+        }
+        setErrors((prev) => ({ ...prev, [id]: "" }));
+      };
+
+      const handleAdd = (e) => {
+        e.preventDefault();
+        const nextErrors = {};
+        if (!user.name.trim()) nextErrors.name = "Vui lòng nhập họ và tên.";
+        if (!user.username.trim()) nextErrors.username = "Vui lòng nhập username.";
+        if (Object.keys(nextErrors).length) { setErrors(nextErrors); return; }
+        onAdd({ ...user, name: user.name.trim(), username: user.username.trim(), address: { ...user.address } });
+        setUser(EMPTY_USER); setErrors({}); onClose();
+      };
+
+      if (!open) return null;
+      return (
+        <div className="modal-overlay" onMouseDown={(e) => e.target === e.currentTarget && onClose()}>
+          <section className="modal" role="dialog" aria-modal="true" aria-labelledby="add-title">
+            <header className="modal-header"><div><h2 id="add-title">Thêm người dùng</h2><p>Điền các thông tin cần thiết vào biểu mẫu.</p></div><button className="icon-btn" type="button" onClick={onClose} aria-label="Đóng">×</button></header>
+            <form className="form" onSubmit={handleAdd}>
+              <UserFields data={user} onChange={handleChange} errors={errors} />
+              <div className="form-actions"><button className="btn btn-secondary" type="button" onClick={onClose}>Hủy</button><button className="btn btn-primary" type="submit">Thêm người dùng</button></div>
+            </form>
+          </section>
+        </div>
+      );
+    }
+
+    function ResultTable({ keyword, user, onAdded, onCountChange, onNotice }) {
+      const [users, setUsers] = React.useState([]);
+      const [loading, setLoading] = React.useState(true);
+      const [error, setError] = React.useState("");
+      const [editing, setEditing] = React.useState(null);
+
+      React.useEffect(() => {
+        const controller = new AbortController();
+        fetch("https://jsonplaceholder.typicode.com/users", { signal: controller.signal })
+          .then((res) => { if (!res.ok) throw new Error("Không thể tải dữ liệu."); return res.json(); })
+          .then((data) => { setUsers(data); setLoading(false); })
+          .catch((err) => { if (err.name !== "AbortError") { setError(err.message); setLoading(false); } });
+        return () => controller.abort();
+      }, []);
+
+      React.useEffect(() => {
+        if (!user) return;
+        setUsers((prev) => [...prev, { ...user, address: { ...user.address }, id: Math.max(0, ...prev.map((u) => u.id)) + 1 }]);
+        onAdded(); onNotice("Đã thêm người dùng thành công.");
+      }, [user]);
+
+      const normalized = keyword.trim().toLowerCase();
+      const filteredUsers = users.filter((u) => u.name.toLowerCase().includes(normalized) || u.username.toLowerCase().includes(normalized));
+      React.useEffect(() => onCountChange(filteredUsers.length), [filteredUsers.length, onCountChange]);
+
+      const editUser = (selected) => setEditing({ ...selected, address: { ...selected.address } });
+      const handleEditChange = (e) => {
+        const { id, value } = e.target;
+        if (["street", "suite", "city"].includes(id)) setEditing((prev) => ({ ...prev, address: { ...prev.address, [id]: value } }));
+        else setEditing((prev) => ({ ...prev, [id]: value }));
+      };
+      const saveUser = (e) => {
+        e.preventDefault();
+        if (!editing.name.trim() || !editing.username.trim()) return;
+        setUsers((prev) => prev.map((u) => u.id === editing.id ? { ...editing, address: { ...editing.address } } : u));
+        setEditing(null); onNotice("Đã cập nhật người dùng.");
+      };
+      const removeUser = (id) => { setUsers((prev) => prev.filter((u) => u.id !== id)); onNotice("Đã xóa người dùng."); };
+
+      if (loading) return <div className="state" role="status"><strong>Đang tải dữ liệu...</strong>Vui lòng đợi trong giây lát.</div>;
+      if (error) return <div className="state error" role="alert"><strong>Tải dữ liệu thất bại</strong>{error}</div>;
+
+      return (
+        <>
+          <div className="table-wrap">
+            <table className="user-table">
+              <thead><tr><th>ID</th><th>Người dùng</th><th>Email</th><th>Địa chỉ</th><th>Điện thoại</th><th>Thao tác</th></tr></thead>
+              <tbody>{filteredUsers.map((u) => (
+                <tr key={u.id}>
+                  <td className="id-cell">#{String(u.id).padStart(2,"0")}</td>
+                  <td className="name-cell"><strong>{u.name}</strong><span>@{u.username}</span></td>
+                  <td>{u.email || "—"}</td>
+                  <td className="address">{[u.address?.street,u.address?.suite,u.address?.city].filter(Boolean).join(", ") || "—"}</td>
+                  <td>{u.phone || "—"}</td>
+                  <td><div className="actions"><button className="btn btn-edit" type="button" onClick={() => editUser(u)}>Sửa</button><button className="btn btn-delete" type="button" onClick={() => removeUser(u.id)}>Xóa</button></div></td>
+                </tr>
+              ))}</tbody>
+            </table>
+          </div>
+          {!filteredUsers.length && <div className="state"><strong>Không tìm thấy người dùng</strong>Hãy thử một từ khóa khác.</div>}
+          {editing && <div className="modal-overlay" onMouseDown={(e) => e.target === e.currentTarget && setEditing(null)}><section className="modal" role="dialog" aria-modal="true" aria-labelledby="edit-title"><header className="modal-header"><div><h2 id="edit-title">Sửa người dùng</h2><p>Cập nhật thông tin của {editing.name}.</p></div><button className="icon-btn" type="button" onClick={() => setEditing(null)} aria-label="Đóng">×</button></header><form className="form" onSubmit={saveUser}><UserFields data={editing} onChange={handleEditChange} /><div className="form-actions"><button className="btn btn-secondary" type="button" onClick={() => setEditing(null)}>Hủy</button><button className="btn btn-primary" type="submit">Lưu thay đổi</button></div></form></section></div>}
+        </>
+      );
+    }
+
+    const root = ReactDOM.createRoot(document.getElementById("root"));
+    root.render(<App />);
+  </script>
+</body>
+</html>
