@@ -74,7 +74,7 @@ async function start() {
   await mongoose.connect(process.env.MONGODB_URI);
   const port = Number(process.env.PORT || 3001);
 
-  app.listen(port, () => {
+  app.listen(port, "0.0.0.0", () => {
     console.log(`API đang chạy tại http://localhost:${port}/api/v1`);
   });
 }
