@@ -82,7 +82,7 @@
     const configuredApiBase = document.querySelector('meta[name="api-base"]')?.content.trim();
     const isLocal = ["localhost", "127.0.0.1", "[::1]"].includes(location.hostname)
       || location.protocol === "file:";
-    const API_BASE = configuredApiBase || (isLocal ? "http://localhost:3001/api/v1" : "/api/v1");
+    const API_BASE = configuredApiBase || (isLocal ? "http://cnweb-rbac.onrender.com/api/v1" : "/api/v1");
     const TOKEN_KEY = "rbac_token";
 
     const getToken = () => sessionStorage.getItem(TOKEN_KEY);
