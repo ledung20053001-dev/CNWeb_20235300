@@ -1,0 +1,1019 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+  <!-- Khi deploy frontend riêng, điền URL HTTPS của backend, gồm /api/v1. -->
+  <meta name="api-base" content="">
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Quản lý người dùng và phân quyền</title>
+
+  <script src="https://unpkg.com/react@18/umd/react.development.js"></script>
+  <script src="https://unpkg.com/react-dom@18/umd/react-dom.development.js"></script>
+  <script src="https://unpkg.com/@babel/standalone/babel.min.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/axios/dist/axios.min.js"></script>
+
+  <style>
+    * { box-sizing: border-box; }
+    body { margin: 0; background: #f3f6fa; color: #17243b; font: 15px/1.5 system-ui, sans-serif; }
+    .container { max-width: 1250px; margin: auto; padding: 28px 20px; }
+    .card { background: white; border: 1px solid #dbe3ee; border-radius: 12px; padding: 20px; }
+    .login { max-width: 420px; margin: 8vh auto 0; }
+    h1 { font-size: 1.65rem; margin: 0 0 8px; }
+    h2 { font-size: 1.25rem; margin: 0 0 16px; }
+    .header, .toolbar, .actions, .pagination, .tabs {
+      display: flex; align-items: center; gap: 8px; flex-wrap: wrap;
+    }
+    .header, .pagination { justify-content: space-between; }
+    .tabs { margin: 20px 0 12px; }
+    .toolbar { margin-bottom: 12px; }
+    .toolbar input { flex: 1; min-width: 220px; }
+    .field { display: grid; gap: 4px; margin-bottom: 12px; }
+    input, select, textarea, button { font: inherit; }
+    input:not([type="checkbox"]), select, textarea, button {
+      border: 1px solid #bbc9dc; border-radius: 7px; padding: 8px 10px;
+    }
+    button { cursor: pointer; background: white; color: #17243b; }
+    button.primary, .tabs button[aria-current="page"] {
+      color: white; background: #174a83; border-color: #174a83;
+    }
+    button.danger { color: #a3262c; border-color: #d9a4a6; }
+    button:disabled { opacity: .55; cursor: not-allowed; }
+    .table-wrap { overflow-x: auto; }
+    table { width: 100%; min-width: 720px; border-collapse: collapse; }
+    th, td { padding: 10px; text-align: left; vertical-align: top; border-bottom: 1px solid #e7edf5; }
+    th { background: #f3f6fa; }
+    .pagination { margin-top: 12px; }
+    .badge {
+      display: inline-block; margin: 2px 4px 2px 0; padding: 2px 8px;
+      border-radius: 12px; background: #e7effa; color: #204c7c; font-size: .85rem;
+    }
+    .badge.active { background: #e4f4e9; color: #1d6337; }
+    .badge.locked, .error { color: #a3262c; }
+    .badge.locked { background: #fbe8e8; }
+    .muted { color: #52637a; }
+    dialog {
+      width: min(460px, 95vw); max-height: 90vh; overflow: auto;
+      padding: 20px; border: 1px solid #dbe3ee; border-radius: 12px;
+    }
+    dialog::backdrop { background: #101c35a0; }
+    .check { display: flex; align-items: flex-start; gap: 8px; margin: 8px 0; }
+    fieldset { min-width: 0; border: 1px solid #dbe3ee; margin: 10px 0; }
+    .modal-actions { justify-content: flex-end; margin-top: 16px; }
+    .toast {
+      position: fixed; right: 16px; bottom: 16px; z-index: 2; padding: 12px 16px;
+      border-radius: 8px; max-width: min(420px, 90vw); color: white;
+    }
+    .toast.success { background: #216840; }
+    .toast.error { background: #a3262c; }
+    @media (max-width: 768px) {
+      .container { padding: 14px 10px; }
+      .card { padding: 12px; }
+      table { font-size: .9rem; }
+      button, select { min-height: 44px; }
+    }
+  </style>
+</head>
+<body>
+  <div id="root"></div>
+
+  <script type="text/babel">
+    const { useState, useEffect, useCallback, useRef } = React;
+
+    const configuredApiBase = document.querySelector('meta[name="api-base"]')?.content.trim();
+    const isLocal = ["localhost", "127.0.0.1", "[::1]"].includes(location.hostname)
+      || location.protocol === "file:";
+    const API_BASE = configuredApiBase || (isLocal ? "http://localhost:3001/api/v1" : "/api/v1");
+    const TOKEN_KEY = "rbac_token";
+
+    const getToken = () => sessionStorage.getItem(TOKEN_KEY);
+
+    function setToken(token) {
+    if (token) sessionStorage.setItem(TOKEN_KEY, token);
+    else sessionStorage.removeItem(TOKEN_KEY);
+    }
+
+    const api = axios.create({ baseURL: API_BASE, timeout: 10000 });
+
+    api.interceptors.request.use((config) => {
+    const token = getToken();
+    if (token && config.url !== "/auth/tokens") {
+        config.headers.Authorization = `Bearer ${token}`;
+    }
+    return config;
+    });
+
+    api.interceptors.response.use(
+    (response) => response,
+    (error) => {
+        if (axios.isCancel(error)) return Promise.reject(error);
+
+        const status = error.response?.status ?? 0;
+        const problem = error.response?.data?.error;
+
+        if (status === 401 && error.config?.url !== "/auth/tokens") {
+        const sentToken = error.config?.headers?.Authorization;
+        const currentToken = getToken();
+
+        if (!currentToken || sentToken === `Bearer ${currentToken}`) {
+            setToken(null);
+            window.dispatchEvent(new Event("auth:expired"));
+        }
+        }
+
+        return Promise.reject({
+        status,
+        code: problem?.code ?? (status ? `HTTP_${status}` : "NETWORK_ERROR"),
+        details: problem?.details ?? [],
+        message: problem?.message ?? (
+            status ? `Máy chủ trả lỗi ${status}.` :
+            error.code === "ECONNABORTED" ? "Máy chủ phản hồi quá lâu." :
+            "Không kết nối được máy chủ. Kiểm tra backend, mạng hoặc CORS."
+        ),
+        });
+    }
+    );
+
+    const can = (me, permission) => me?.permissions?.includes(permission) ?? false;
+    const sameId = (a, b) => String(a) === String(b);
+    const canUseRole = (me, role) => role.permissions.every((code) => can(me, code));
+
+    function changedFields(before, after) {
+    return Object.fromEntries(
+        Object.entries(after).filter(([field, value]) => value !== (before[field] ?? null))
+    );
+    }
+
+    function fieldErrors(error, fields, duplicateCode, duplicateField) {
+    const errors = {};
+    for (const item of error.details ?? []) {
+        if (fields.includes(item.field)) errors[item.field] = item.message;
+    }
+    if (error.code === duplicateCode) errors[duplicateField] = error.message;
+    return errors;
+    }
+
+    function toggleItem(items, value) {
+    return items.includes(value) ? items.filter((item) => item !== value) : [...items, value];
+    }
+
+    function useDebouncedValue(input) {
+    const [value, setValue] = useState(input);
+
+    useEffect(() => {
+        const timer = setTimeout(() => setValue(input.trim()), 400);
+        return () => clearTimeout(timer);
+    }, [input]);
+
+    return value;
+    }
+
+    function usePagedList(path, filters, report) {
+    const [page, setPage] = useState(1);
+    const [limit, setLimit] = useState(5);
+    const [revision, setRevision] = useState(0);
+    const [data, setData] = useState([]);
+    const [meta, setMeta] = useState({ page: 1, limit: 5, totalItems: 0, totalPages: 1 });
+    const [loading, setLoading] = useState(true);
+    const [problem, setProblem] = useState("");
+
+    const query = new URLSearchParams({ page, limit, ...filters }).toString();
+    const refresh = () => setRevision((value) => value + 1);
+
+    useEffect(() => {
+        const controller = new AbortController();
+        setLoading(true);
+        setProblem("");
+
+        async function load() {
+        try {
+            const response = await api.get(`${path}?${query}`, { signal: controller.signal });
+            if (controller.signal.aborted) return;
+
+            const { data: items, meta: next } = response.data;
+            const lastPage = Math.max(1, next.totalPages);
+            if (page > lastPage) {
+            setPage(lastPage);
+            return;
+            }
+            setData(items);
+            setMeta(next);
+        } catch (error) {
+            if (controller.signal.aborted) return;
+            setProblem(error.message);
+            report(error);
+        } finally {
+            if (!controller.signal.aborted) setLoading(false);
+        }
+        }
+
+        load();
+        return () => controller.abort();
+    }, [path, query, page, revision, report]);
+
+    return {
+        data, meta, loading, problem, page, limit, setPage, refresh,
+        changeLimit(value) { setLimit(value); setPage(1); },
+    };
+    }
+
+    function useOptions(path, enabled, report, paginated = false) {
+    const [state, setState] = useState({ items: [], ready: false });
+
+    useEffect(() => {
+        if (!enabled) return;
+        const controller = new AbortController();
+        setState({ items: [], ready: false });
+
+        async function load() {
+        try {
+            let page = 1;
+            let totalPages = 1;
+            const items = [];
+
+            do {
+            const { data } = await api.get(path, {
+                signal: controller.signal,
+                params: paginated ? { page, limit: 100 } : undefined,
+            });
+            items.push(...data.data);
+            totalPages = paginated ? data.meta.totalPages : 1;
+            page += 1;
+            } while (page <= totalPages && !controller.signal.aborted);
+
+            if (!controller.signal.aborted) setState({ items, ready: true });
+        } catch (error) {
+            if (!controller.signal.aborted) report(error);
+        }
+        }
+
+        load();
+        return () => controller.abort();
+    }, [path, enabled, paginated, report]);
+
+    return enabled ? state : { items: [], ready: false };
+    }
+
+    function Field({ label, error, children }) {
+    return (
+        <label className="field">
+        <span>{label}</span>
+        {children}
+        {error && <small className="error">{error}</small>}
+        </label>
+    );
+    }
+
+    function Modal({ title, saving, onClose, children }) {
+    const ref = useRef(null);
+
+    useEffect(() => {
+        const dialog = ref.current;
+        dialog.showModal();
+        return () => dialog.close();
+    }, []);
+
+    return (
+        <dialog ref={ref} aria-label={title} onCancel={(event) => {
+        event.preventDefault();
+        if (!saving) onClose();
+        }}>
+        <h2>{title}</h2>
+        {children}
+        </dialog>
+    );
+    }
+
+    function ModalActions({ saving, onClose }) {
+    return (
+        <div className="actions modal-actions">
+        <button type="button" onClick={onClose} disabled={saving}>Hủy</button>
+        <button className="primary" type="submit" disabled={saving}>
+            {saving ? "Đang lưu…" : "Lưu"}
+        </button>
+        </div>
+    );
+    }
+
+    function Badges({ items }) {
+    return items.length ? items.map((item) => (
+        <span className="badge" key={item}>{item}</span>
+    )) : <span className="muted">Chưa có</span>;
+    }
+
+    function Pagination({ list }) {
+    return (
+        <div className="pagination">
+        <label>
+            Dòng mỗi trang{" "}
+            <select value={list.limit} onChange={(event) => list.changeLimit(Number(event.target.value))}>
+            {[5, 10, 20].map((count) => <option key={count}>{count}</option>)}
+            </select>
+        </label>
+        <span>Tổng {list.meta.totalItems} · Trang {list.page}/{Math.max(1, list.meta.totalPages)}</span>
+        <div className="actions">
+            <button disabled={list.loading || list.page <= 1}
+            onClick={() => list.setPage(list.page - 1)}>Trước</button>
+            <button disabled={list.loading || list.page >= list.meta.totalPages}
+            onClick={() => list.setPage(list.page + 1)}>Sau</button>
+        </div>
+        </div>
+    );
+    }
+
+    function LoginPage({ reloadMe }) {
+    const [email, setEmail] = useState("");
+    const [password, setPassword] = useState("");
+    const [error, setError] = useState("");
+    const [saving, setSaving] = useState(false);
+
+    async function submit(event) {
+        event.preventDefault();
+        setSaving(true);
+        setError("");
+
+        try {
+        const { data } = await api.post("/auth/tokens", {
+            grantType: "password",
+            email: email.trim().toLowerCase(),
+            password,
+        });
+        setToken(data.accessToken);
+        await reloadMe();
+        } catch (failure) {
+        setToken(null);
+        setError(failure.message);
+        } finally {
+        setSaving(false);
+        }
+    }
+
+    return (
+        <form className="card login" onSubmit={submit}>
+        <h1>Đăng nhập</h1>
+        <Field label="Email">
+            <input type="email" autoComplete="username" required value={email}
+            onChange={(event) => setEmail(event.target.value)} />
+        </Field>
+        <Field label="Mật khẩu">
+            <input type="password" autoComplete="current-password" required value={password}
+            onChange={(event) => setPassword(event.target.value)} />
+        </Field>
+        {error && <p role="alert" className="error">{error}</p>}
+        <button className="primary" disabled={saving}>
+            {saving ? "Đang đăng nhập…" : "Đăng nhập"}
+        </button>
+        </form>
+    );
+    }
+
+    function UsersPage({ me, notify, report }) {
+    const [input, setInput] = useState("");
+    const [status, setStatus] = useState("");
+    const [roleId, setRoleId] = useState("");
+    const [modal, setModal] = useState(null);
+    const [busyId, setBusyId] = useState(null);
+    const q = useDebouncedValue(input);
+
+    const canReadRoles = can(me, "roles:read");
+    const canAssign = canReadRoles && can(me, "roles:assign");
+    const roles = useOptions("/roles", canReadRoles, report, true);
+
+    const list = usePagedList("/users", {
+        sort: "-createdAt",
+        ...(q.length >= 2 ? { q } : {}),
+        ...(status ? { status } : {}),
+        ...(canReadRoles && roleId ? { roleId } : {}),
+    }, report);
+
+    useEffect(() => { list.setPage(1); }, [q, list.setPage]);
+
+    function onFailure(error) {
+        report(error);
+        if (error.status === 404) list.refresh();
+    }
+
+    function onSaved() {
+        setModal(null);
+        list.refresh();
+    }
+
+    async function changeUser(user, remove) {
+        if (remove && !window.confirm(`Xóa người dùng "${user.fullName}"?`)) return;
+
+        const nextStatus = user.status === "locked" ? "active" : "locked";
+        setBusyId(user.id);
+
+        try {
+        if (remove) await api.delete(`/users/${user.id}`);
+        else await api.patch(`/users/${user.id}`, { status: nextStatus });
+
+        notify("success", remove ? "Đã xóa người dùng." :
+            nextStatus === "locked" ? "Đã khóa tài khoản." : "Đã mở khóa tài khoản.");
+        list.refresh();
+        } catch (error) {
+        onFailure(error);
+        } finally {
+        setBusyId(null);
+        }
+    }
+
+    return (
+        <section className="card" aria-label="Người dùng">
+        <div className="toolbar">
+            <input aria-label="Tìm người dùng" placeholder="Tìm theo họ tên hoặc email"
+            value={input} onChange={(event) => setInput(event.target.value)} />
+            <select aria-label="Lọc trạng thái" value={status} onChange={(event) => {
+            setStatus(event.target.value);
+            list.setPage(1);
+            }}>
+            <option value="">Mọi trạng thái</option>
+            <option value="active">Hoạt động</option>
+            <option value="locked">Đã khóa</option>
+            </select>
+            {canReadRoles && (
+            <select aria-label="Lọc vai trò" value={roleId} disabled={!roles.ready}
+                onChange={(event) => { setRoleId(event.target.value); list.setPage(1); }}>
+                <option value="">Mọi vai trò</option>
+                {roles.items.map((role) => <option key={role.id} value={role.id}>{role.name}</option>)}
+            </select>
+            )}
+            {can(me, "users:create") && (
+            <button className="primary" onClick={() => setModal({ type: "create" })}>
+                + Thêm người dùng
+            </button>
+            )}
+        </div>
+
+        {list.loading && <p role="status">Đang tải người dùng…</p>}
+        {list.problem && <p className="error">{list.problem} <button onClick={list.refresh}>Thử lại</button></p>}
+
+        {!list.loading && !list.problem && (
+            <div className="table-wrap">
+            <table>
+                <thead><tr>
+                <th>STT</th><th>Họ tên</th><th>Email</th><th>Vai trò</th><th>Trạng thái</th><th>Thao tác</th>
+                </tr></thead>
+                <tbody>
+                {!list.data.length && <tr><td colSpan="6">Không có người dùng phù hợp.</td></tr>}
+                {list.data.map((user, index) => {
+                    const self = sameId(user.id, me.id);
+                    return (
+                    <tr key={user.id}>
+                        <td>{(list.meta.page - 1) * list.meta.limit + index + 1}</td>
+                        <td>{user.fullName}{self && " (bạn)"}</td>
+                        <td>{user.email}</td>
+                        <td><Badges items={user.roles.map((role) => role.name)} /></td>
+                        <td><span className={`badge ${user.status}`}>
+                        {user.status === "locked" ? "Đã khóa" : "Hoạt động"}
+                        </span></td>
+                        <td><div className="actions">
+                        {can(me, "users:update") && <>
+                            <button onClick={() => setModal({ type: "edit", user })}>Sửa</button>
+                            <button disabled={self || busyId !== null} onClick={() => changeUser(user, false)}>
+                            {user.status === "locked" ? "Mở khóa" : "Khóa"}
+                            </button>
+                        </>}
+                        {canAssign && (
+                            <button disabled={!roles.ready}
+                            onClick={() => setModal({ type: "assign", user })}>Vai trò</button>
+                        )}
+                        {can(me, "users:delete") && (
+                            <button className="danger" disabled={self || busyId !== null}
+                            onClick={() => changeUser(user, true)}>Xóa</button>
+                        )}
+                        </div></td>
+                    </tr>
+                    );
+                })}
+                </tbody>
+            </table>
+            </div>
+        )}
+
+        <Pagination list={list} />
+
+        {modal && modal.type !== "assign" && (
+            <UserModal user={modal.user} me={me} roles={roles.items} canAssign={canAssign}
+            notify={notify} onError={onFailure} onSaved={onSaved} onClose={() => setModal(null)} />
+        )}
+        {modal?.type === "assign" && (
+            <RoleAssignModal user={modal.user} roles={roles.items} me={me}
+            notify={notify} onError={onFailure} onSaved={onSaved} onClose={() => setModal(null)} />
+        )}
+        </section>
+    );
+    }
+
+    function UserModal({ user, me, roles, canAssign, notify, onError, onSaved, onClose }) {
+    const isNew = !user;
+    const [form, setForm] = useState({
+        email: user?.email ?? "",
+        fullName: user?.fullName ?? "",
+        phone: user?.phone ?? "",
+        password: "",
+        roleIds: [],
+    });
+    const [errors, setErrors] = useState({});
+    const [saving, setSaving] = useState(false);
+
+    function input(field) {
+        return {
+        value: form[field],
+        onChange: (event) => setForm({ ...form, [field]: event.target.value }),
+        };
+    }
+
+    async function submit(event) {
+        event.preventDefault();
+
+        const clean = {
+        email: form.email.trim().toLowerCase(),
+        fullName: form.fullName.trim(),
+        phone: form.phone.trim() || null,
+        };
+        const nextErrors = {};
+
+        if (!/^\S+@\S+\.\S+$/.test(clean.email)) nextErrors.email = "Email không hợp lệ.";
+        if (clean.fullName.length < 2 || clean.fullName.length > 100) {
+        nextErrors.fullName = "Họ tên phải dài từ 2 đến 100 ký tự.";
+        }
+        if (clean.phone && !/^\+[1-9]\d{7,14}$/.test(clean.phone)) {
+        nextErrors.phone = "Nhập số theo định dạng +84912345678.";
+        }
+        if (isNew && !/^(?=.*[A-Z])(?=.*\d)(?=.*[^A-Za-z0-9]).{8,}$/.test(form.password)) {
+        nextErrors.password = "Cần ít nhất 8 ký tự, có chữ hoa, chữ số và ký tự đặc biệt.";
+        }
+
+        setErrors(nextErrors);
+        if (Object.keys(nextErrors).length) return;
+
+        setSaving(true);
+        try {
+        if (isNew) {
+            await api.post("/users", {
+            ...clean,
+            password: form.password,
+            ...(canAssign && form.roleIds.length ? { roleIds: form.roleIds } : {}),
+            });
+        } else {
+            const changed = changedFields(user, clean);
+            if (!Object.keys(changed).length) return onClose();
+            await api.patch(`/users/${user.id}`, changed);
+        }
+
+        notify("success", isNew ? "Đã tạo người dùng." : "Đã cập nhật người dùng.");
+        onSaved();
+        } catch (error) {
+        const fields = ["email", "fullName", "phone", ...(isNew ? ["password", "roleIds"] : [])];
+        const next = fieldErrors(error, fields, "EMAIL_ALREADY_EXISTS", "email");
+        setErrors(next);
+        if (!Object.keys(next).length) onError(error);
+        } finally {
+        setSaving(false);
+        }
+    }
+
+    return (
+        <Modal title={isNew ? "Thêm người dùng" : "Sửa người dùng"} saving={saving} onClose={onClose}>
+        <form onSubmit={submit} noValidate>
+            <Field label="Email" error={errors.email}><input type="email" {...input("email")} /></Field>
+            <Field label="Họ tên" error={errors.fullName}><input {...input("fullName")} /></Field>
+            <Field label="Số điện thoại" error={errors.phone}><input type="tel" {...input("phone")} /></Field>
+
+            {isNew && (
+            <Field label="Mật khẩu" error={errors.password}>
+                <input type="password" autoComplete="new-password" {...input("password")} />
+            </Field>
+            )}
+
+            {isNew && canAssign && roles.length > 0 && (
+            <fieldset>
+                <legend>Vai trò</legend>
+                {roles.map((role) => {
+                const allowed = canUseRole(me, role);
+                return (
+                    <label className="check" key={role.id}>
+                    <input type="checkbox" disabled={!allowed} checked={form.roleIds.includes(role.id)}
+                        onChange={() => setForm({ ...form, roleIds: toggleItem(form.roleIds, role.id) })} />
+                    <span>{role.name}{!allowed && " (vượt quyền của bạn)"}</span>
+                    </label>
+                );
+                })}
+            </fieldset>
+            )}
+            {errors.roleIds && <p className="error">{errors.roleIds}</p>}
+            <ModalActions saving={saving} onClose={onClose} />
+        </form>
+        </Modal>
+    );
+    }
+
+    function RoleAssignModal({ user, roles, me, notify, onError, onSaved, onClose }) {
+    const initial = user.roles.map((role) => role.id);
+    const [selected, setSelected] = useState(initial);
+    const [saving, setSaving] = useState(false);
+
+    async function submit(event) {
+        event.preventDefault();
+
+        const operations = [
+        ...selected.filter((id) => !initial.includes(id)).map((id) => ({ id, add: true })),
+        ...initial.filter((id) => !selected.includes(id)).map((id) => ({ id, add: false })),
+        ];
+        if (!operations.length) return onClose();
+
+        setSaving(true);
+        try {
+        const results = await Promise.allSettled(operations.map(({ id, add }) => {
+            const path = `/users/${user.id}/roles/${id}`;
+            return add ? api.put(path) : api.delete(path);
+        }));
+
+        const failures = results.flatMap((result, index) => {
+            if (result.status === "fulfilled") return [];
+            const { id, add } = operations[index];
+            const roleName = roles.find((role) => role.id === id)?.name ?? id;
+            return [{
+            status: result.reason.status,
+            text: `${add ? "Gán" : "Gỡ"} ${roleName}: ${result.reason.message}`,
+            }];
+        });
+
+        if (failures.length) {
+            const status = failures.some((item) => item.status === 401) ? 401 :
+            failures.some((item) => item.status === 403) ? 403 : failures[0].status;
+            onError({ status, message: failures.map((item) => item.text).join(" ") });
+        } else {
+            notify("success", `Đã cập nhật vai trò của ${user.fullName}.`);
+        }
+        onSaved();
+        } finally {
+        setSaving(false);
+        }
+    }
+
+    return (
+        <Modal title={`Vai trò của ${user.fullName}`} saving={saving} onClose={onClose}>
+        <form onSubmit={submit}>
+            {roles.map((role) => {
+            const outsideScope = !canUseRole(me, role);
+            const ownRole = sameId(user.id, me.id) && initial.includes(role.id);
+            return (
+                <label className="check" key={role.id}>
+                <input type="checkbox" checked={selected.includes(role.id)}
+                    disabled={saving || outsideScope || ownRole}
+                    onChange={() => setSelected(toggleItem(selected, role.id))} />
+                <span>
+                    {role.name} ({role.permissions.length} quyền)
+                    {outsideScope && " · Vượt quyền của bạn"}
+                    {ownRole && " · Không thể tự gỡ"}
+                </span>
+                </label>
+            );
+            })}
+            <ModalActions saving={saving} onClose={onClose} />
+        </form>
+        </Modal>
+    );
+    }
+
+    function RolesPage({ me, notify, report, reloadMe }) {
+    const [input, setInput] = useState("");
+    const [modal, setModal] = useState(null);
+    const [deleting, setDeleting] = useState(false);
+    const q = useDebouncedValue(input);
+
+    const list = usePagedList("/roles", { sort: "name", ...(q ? { q } : {}) }, report);
+    const catalog = useOptions("/permissions", can(me, "permissions:read"), report);
+
+    useEffect(() => { list.setPage(1); }, [q, list.setPage]);
+
+    function onFailure(error) {
+        report(error);
+        if (error.status === 404) list.refresh();
+    }
+
+    async function onSaved() {
+        setModal(null);
+        list.refresh();
+        try {
+        await reloadMe();
+        } catch (error) {
+        report(error);
+        }
+    }
+
+    async function deleteRole(role) {
+        if (!window.confirm(`Xóa vai trò "${role.name}"?`)) return;
+        setDeleting(true);
+
+        try {
+        await api.delete(`/roles/${role.id}`);
+        list.refresh();
+        notify("success", "Đã xóa vai trò.");
+        } catch (error) {
+        onFailure(error);
+        } finally {
+        setDeleting(false);
+        }
+    }
+
+    return (
+        <section className="card" aria-label="Vai trò">
+        <div className="toolbar">
+            <input aria-label="Tìm vai trò" placeholder="Tìm theo tên hoặc mã vai trò"
+            value={input} onChange={(event) => setInput(event.target.value)} />
+            {can(me, "roles:create") && (
+            <button className="primary" onClick={() => setModal({ role: null })}>
+                + Thêm vai trò
+            </button>
+            )}
+        </div>
+
+        {list.loading && <p role="status">Đang tải vai trò…</p>}
+        {list.problem && <p className="error">{list.problem} <button onClick={list.refresh}>Thử lại</button></p>}
+
+        {!list.loading && !list.problem && (
+            <div className="table-wrap">
+            <table>
+                <thead><tr>
+                <th>Mã</th><th>Tên</th><th>Quyền</th><th>Người dùng</th><th>Loại</th><th>Thao tác</th>
+                </tr></thead>
+                <tbody>
+                {!list.data.length && <tr><td colSpan="6">Không có vai trò phù hợp.</td></tr>}
+                {list.data.map((role) => (
+                    <tr key={role.id}>
+                    <td>{role.code}</td>
+                    <td>{role.name}{role.description && <div className="muted">{role.description}</div>}</td>
+                    <td><Badges items={role.permissions} /></td>
+                    <td>{role.userCount}</td>
+                    <td>{role.isSystem ? "Hệ thống" : "Tùy chỉnh"}</td>
+                    <td><div className="actions">
+                        {can(me, "roles:update") && (
+                        <button onClick={() => setModal({ role })}>Sửa</button>
+                        )}
+                        {can(me, "roles:delete") && !role.isSystem && (
+                        <button className="danger" disabled={deleting}
+                            onClick={() => deleteRole(role)}>Xóa</button>
+                        )}
+                    </div></td>
+                    </tr>
+                ))}
+                </tbody>
+            </table>
+            </div>
+        )}
+
+        <Pagination list={list} />
+
+        {modal && (
+            <RoleModal role={modal.role} me={me} catalog={catalog.items} catalogReady={catalog.ready}
+            notify={notify} onError={onFailure} onSaved={onSaved} onClose={() => setModal(null)} />
+        )}
+        </section>
+    );
+    }
+
+    function RoleModal({ role, me, catalog, catalogReady, notify, onError, onSaved, onClose }) {
+    const isNew = !role;
+    const [code, setCode] = useState("");
+    const [name, setName] = useState(role?.name ?? "");
+    const [description, setDescription] = useState(role?.description ?? "");
+    const [permissions, setPermissions] = useState(role?.permissions ?? []);
+    const [errors, setErrors] = useState({});
+    const [saving, setSaving] = useState(false);
+
+    const groups = new Map();
+    for (const permission of catalog) {
+        if (!groups.has(permission.resource)) groups.set(permission.resource, []);
+        groups.get(permission.resource).push(permission);
+    }
+
+    async function submit(event) {
+        event.preventDefault();
+
+        const clean = { name: name.trim(), description: description.trim() || null };
+        const cleanCode = code.trim();
+        const nextErrors = {};
+
+        if (isNew && !/^[a-z][a-z0-9-]{2,49}$/.test(cleanCode)) {
+        nextErrors.code = "Mã dài 3–50 ký tự, bắt đầu bằng chữ thường và chỉ dùng chữ thường, số hoặc dấu gạch nối.";
+        }
+        if (clean.name.length < 2 || clean.name.length > 100) {
+        nextErrors.name = "Tên vai trò phải dài từ 2 đến 100 ký tự.";
+        }
+
+        setErrors(nextErrors);
+        if (Object.keys(nextErrors).length) return;
+
+        let savedDetails = false;
+        setSaving(true);
+
+        try {
+        if (isNew) {
+            await api.post("/roles", { code: cleanCode, ...clean, permissions });
+        } else {
+            const changed = changedFields(role, clean);
+            const changedPermissions = !role.isSystem && (
+            permissions.length !== role.permissions.length ||
+            permissions.some((permission) => !role.permissions.includes(permission))
+            );
+
+            if (!Object.keys(changed).length && !changedPermissions) return onClose();
+
+            if (Object.keys(changed).length) {
+            await api.patch(`/roles/${role.id}`, changed);
+            savedDetails = true;
+            }
+            if (changedPermissions) {
+            await api.put(`/roles/${role.id}/permissions`, { permissions });
+            }
+        }
+
+        notify("success", isNew ? "Đã tạo vai trò." : "Đã cập nhật vai trò.");
+        await onSaved();
+        } catch (error) {
+        if (savedDetails) {
+            await onSaved();
+            onError({ ...error, message: `Đã lưu tên hoặc mô tả. Lưu bộ quyền thất bại: ${error.message}` });
+        } else {
+            const next = fieldErrors(error, ["code", "name", "description", "permissions"],
+            "ROLE_CODE_EXISTS", "code");
+            setErrors(next);
+            if (!Object.keys(next).length) onError(error);
+        }
+        } finally {
+        setSaving(false);
+        }
+    }
+
+    return (
+        <Modal title={isNew ? "Thêm vai trò" : "Sửa vai trò"} saving={saving} onClose={onClose}>
+        <form onSubmit={submit} noValidate>
+            {isNew && (
+            <Field label="Mã vai trò" error={errors.code}>
+                <input value={code} onChange={(event) => setCode(event.target.value)} />
+            </Field>
+            )}
+            <Field label="Tên vai trò" error={errors.name}>
+            <input value={name} onChange={(event) => setName(event.target.value)} />
+            </Field>
+            <Field label="Mô tả" error={errors.description}>
+            <textarea rows="2" value={description} onChange={(event) => setDescription(event.target.value)} />
+            </Field>
+
+            {role?.isSystem && <p className="muted">Bộ quyền của vai trò hệ thống được bảo vệ.</p>}
+            {!catalogReady && (
+            <p className="muted">
+                {can(me, "permissions:read") ? "Danh mục quyền chưa sẵn sàng." : "Bạn không có quyền xem danh mục quyền."}
+            </p>
+            )}
+            {[...groups].map(([resource, items]) => (
+            <fieldset key={resource}>
+                <legend>{resource}</legend>
+                {items.map((permission) => {
+                const allowed = can(me, permission.code);
+                return (
+                    <label className="check" key={permission.code} title={permission.description}>
+                    <input type="checkbox" checked={permissions.includes(permission.code)}
+                        disabled={saving || role?.isSystem || !allowed}
+                        onChange={() => setPermissions(toggleItem(permissions, permission.code))} />
+                    <span>{permission.code}{!allowed && " (vượt quyền của bạn)"}</span>
+                    </label>
+                );
+                })}
+            </fieldset>
+            ))}
+            {errors.permissions && <p className="error">{errors.permissions}</p>}
+            <ModalActions saving={saving} onClose={onClose} />
+        </form>
+        </Modal>
+    );
+    }
+
+    function MyProfile({ me }) {
+    return (
+        <section className="card">
+        <h2>Hồ sơ của tôi</h2>
+        <dl>
+            <dt>Họ tên</dt><dd>{me.fullName}</dd>
+            <dt>Email</dt><dd>{me.email}</dd>
+            <dt>Số điện thoại</dt><dd>{me.phone ?? "Chưa cập nhật"}</dd>
+            <dt>Vai trò</dt><dd><Badges items={me.roles.map((role) => role.name)} /></dd>
+            <dt>Quyền hiệu lực</dt><dd><Badges items={me.permissions} /></dd>
+        </dl>
+        </section>
+    );
+    }
+
+    function App() {
+    const [me, setMe] = useState(null);
+    const [checking, setChecking] = useState(Boolean(getToken()));
+    const [tab, setTab] = useState("users");
+    const [toast, setToast] = useState(null);
+    const toastTimer = useRef(null);
+
+    const notify = useCallback((type, text) => {
+        clearTimeout(toastTimer.current);
+        setToast({ type, text });
+        toastTimer.current = setTimeout(() => setToast(null), 4000);
+    }, []);
+
+    const reloadMe = useCallback(async () => {
+        const token = getToken();
+        const { data } = await api.get("/me");
+        if (token && token === getToken()) setMe(data);
+        return data;
+    }, []);
+
+    const report = useCallback(async (error) => {
+        if (error.status === 401) return;
+        notify("error", error.message);
+
+        if (error.status === 403) {
+        try {
+            await reloadMe();
+        } catch (failure) {
+            if (failure.status !== 401) notify("error", failure.message);
+        }
+        }
+    }, [notify, reloadMe]);
+
+    useEffect(() => {
+        function onExpired() {
+        setMe(null);
+        setTab("users");
+        notify("error", "Phiên đăng nhập đã hết hạn. Vui lòng đăng nhập lại.");
+        }
+
+        window.addEventListener("auth:expired", onExpired);
+
+        async function restoreSession() {
+        if (!getToken()) return;
+        try {
+            await reloadMe();
+        } catch (error) {
+            if (error.status !== 401) notify("error", error.message);
+        } finally {
+            setChecking(false);
+        }
+        }
+
+        restoreSession();
+
+        return () => {
+        window.removeEventListener("auth:expired", onExpired);
+        clearTimeout(toastTimer.current);
+        };
+    }, [notify, reloadMe]);
+
+    function logout() {
+        setToken(null);
+        setMe(null);
+        setTab("users");
+        setToast(null);
+    }
+
+    const tabs = [
+        ...(can(me, "users:read") ? [{ id: "users", label: "Người dùng" }] : []),
+        ...(can(me, "roles:read") ? [{ id: "roles", label: "Vai trò" }] : []),
+        ...(me ? [{ id: "me", label: "Hồ sơ của tôi" }] : []),
+    ];
+    const current = tabs.some((item) => item.id === tab) ? tab : tabs[0]?.id;
+
+    return (
+        <main className="container">
+        {checking ? <p role="status">Đang kiểm tra phiên đăng nhập…</p> :
+            !me ? <LoginPage reloadMe={reloadMe} /> : <>
+            <header className="header">
+                <div>
+                <h1>Quản lý người dùng và phân quyền</h1>
+                <span>{me.fullName} · {me.email}</span>{" "}
+                <Badges items={me.roles.map((role) => role.name)} />
+                </div>
+                <button onClick={logout}>Đăng xuất</button>
+            </header>
+
+            <nav className="tabs" aria-label="Chức năng">
+                {tabs.map((item) => (
+                <button key={item.id} aria-current={current === item.id ? "page" : undefined}
+                    onClick={() => setTab(item.id)}>{item.label}</button>
+                ))}
+            </nav>
+
+            {current === "users" && <UsersPage me={me} notify={notify} report={report} />}
+            {current === "roles" && (
+                <RolesPage me={me} notify={notify} report={report} reloadMe={reloadMe} />
+            )}
+            {current === "me" && <MyProfile me={me} />}
+            </>}
+
+        {toast && <div className={`toast ${toast.type}`} role="status">{toast.text}</div>}
+        </main>
+    );
+    }
+
+    ReactDOM.createRoot(document.getElementById("root")).render(<App />);
+  </script>
+</body>
+</html>
